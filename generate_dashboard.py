@@ -33,7 +33,8 @@ What it reads
                     domain's verified and launched tasks (phase 1, no code).
 teamster's scripts/asana_sync.py sets the ticks and tags this script reads.
 
-Only names, counts, statuses, dates and each dimension's `Use:` line are
+Only names, counts, statuses, dates, a validated true/false per row and each
+dimension's `Use:` line are
 written. Nothing else from the notes leaves this script; the output is
 published on a public page.
 
@@ -239,6 +240,7 @@ def row_status(sub):
 def _measure(sub):
     return {"name":   sub["name"].strip()[:200],
             "status": row_status(sub),
+            "validated": "validated" in _tags(sub),
             "due":    sub.get("due_on") or ""}
 
 
@@ -249,7 +251,8 @@ def build_dashboard(task, linked, warnings):
         use = USE_RE.search(d.get("notes") or "")
         dimensions.append({"name":   d["name"].strip()[:120],
                            "use":    use.group(1).strip()[:120] if use else "",
-                           "status": row_status(d)})
+                           "status": row_status(d),
+                           "validated": "validated" in _tags(d)})
     # A dashboard also holds its work items (PR plans, issue copies, decisions);
     # only its `measure`-tagged subtasks are rows.
     for sub in task["subtasks"]:

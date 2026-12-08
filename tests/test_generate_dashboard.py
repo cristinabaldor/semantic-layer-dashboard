@@ -92,3 +92,14 @@ def test_rows_are_leaves_and_tables_are_skipped_below_a_dashboard():
     work = task("w1", "work", subtasks=[row, table])
     dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[work])
     assert gd.linked_rows([dash])[D]["measures"] == [row]
+
+
+def test_rows_carry_validated_from_their_tag():
+    m_yes = task("m1", "% Proficient", ["measure", "validated"])
+    m_no = task("m2", "% Tier", ["measure"])
+    d_yes = task("d1", "quiz number", ["dimension", "Validated"])
+    d_no = task("d2", "value group", ["dimension"])
+    dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[m_yes, m_no])
+    out = gd.build_dashboard(dash, {"measures": [m_yes, m_no], "dimensions": [d_yes, d_no]}, [])
+    assert [m["validated"] for m in out["measures"][:2]] == [True, False]
+    assert [d["validated"] for d in out["dimensions"]] == [True, False]
