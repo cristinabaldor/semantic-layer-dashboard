@@ -62,3 +62,44 @@ def test_build_dashboard_does_not_repeat_direct_measures():
     dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[direct])
     out = gd.build_dashboard(dash, gd.linked_rows([dash]).get(D, {"measures": [], "dimensions": []}), [])
     assert [m["name"] for m in out["measures"]] == ["% Proficient"]
+
+
+def test_rows_three_levels_below_a_dashboard_count():
+    row = {"gid": "R", "name": "pct_tier", "tags": [{"name": "measure"}], "notes": "", "subtasks": []}
+    work = {"gid": "W", "name": "#7001 | feat(dbt): add tier · fct_x", "tags": [], "subtasks": [row]}
+    hub = {"gid": "H", "name": "#6461 | feat(cube): build Literacy Dashboard in Cube", "tags": [], "subtasks": [work]}
+    dash = {"gid": "D", "name": "Literacy Dashboard", "tags": [{"name": "dashboard"}],
+            "section": "1 · Assessments", "notes": "x", "subtasks": [hub]}
+    assert [m["gid"] for m in gd.linked_rows([dash])["D"]["measures"]] == ["R"]
+
+
+def test_deep_row_links_other_dashboards_once():
+    row = task("r1", "pct_tier", ["measure"], notes=f"Used by: {link(D)} {link(E)}")
+    work = task("w1", "#7001 | work", subtasks=[row])
+    hub = task("h1", "#6461 | hub", subtasks=[work])
+    dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[hub])
+    other = task(E, "APM Dashboard", ["dashboard"])
+    linked = gd.linked_rows([dash, other])
+    assert linked[D]["measures"] == [row]
+    assert linked[E]["measures"] == [row]
+
+
+def test_rows_are_leaves_and_tables_are_skipped_below_a_dashboard():
+    inner = task("x1", "inner", ["measure"])
+    row = task("r1", "pct_tier", ["measure"], subtasks=[inner])
+    table_row = task("x2", "table row", ["measure"])
+    table = task("t1", "fct_x", subtasks=[table_row])
+    work = task("w1", "work", subtasks=[row, table])
+    dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[work])
+    assert gd.linked_rows([dash])[D]["measures"] == [row]
+
+
+def test_rows_carry_validated_from_their_tag():
+    m_yes = task("m1", "% Proficient", ["measure", "validated"])
+    m_no = task("m2", "% Tier", ["measure"])
+    d_yes = task("d1", "quiz number", ["dimension", "Validated"])
+    d_no = task("d2", "value group", ["dimension"])
+    dash = task(D, "Literacy Dashboard", ["dashboard"], subtasks=[m_yes, m_no])
+    out = gd.build_dashboard(dash, {"measures": [m_yes, m_no], "dimensions": [d_yes, d_no]}, [])
+    assert [m["validated"] for m in out["measures"][:2]] == [True, False]
+    assert [d["validated"] for d in out["dimensions"]] == [True, False]

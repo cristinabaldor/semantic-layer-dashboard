@@ -18,20 +18,23 @@ What it reads
                         its notes adds the other dashboards it serves;
                       - under a table task (`dim_*`, `fct_*`, `bridge_*`) whose
                         notes' `Used by:` line links the dashboard task.
-                      - under a PR task or holder (`Already in Cube`, `Deferred`) that sits
-                        under the dashboard task; it counts for that dashboard and for
-                        each dashboard its `Used by:` links, once each.
+                      - at any depth below the dashboard task, under work items such as
+                        hub and work issue tasks, PR tasks and holders (`Already in
+                        Cube`, `Deferred`); it counts for that dashboard and for each
+                        dashboard its `Used by:` links, once each. A row's own subtasks
+                        and a table task's deeper levels are not read.
                     One row serves every dashboard it links.
                     Done = live in Cube; open rows carry at most one of STATUS_TAGS.
     dimensions      dimension rows: other subtasks of table tasks whose notes'
                     `Used by:` line links the dashboard task, read like measure
-                    rows, and subtasks tagged `dimension` under a dashboard's PR
-                    tasks and holders; how each is used is its notes' `Use:` line.
+                    rows, and subtasks tagged `dimension` at any depth below a
+                    dashboard task (outside table tasks); how each is used is its notes' `Use:` line.
   Milestones        top-level tasks named `M0`, `M1.1` … `M5.5`, plus each
                     domain's verified and launched tasks (phase 1, no code).
 teamster's scripts/asana_sync.py sets the ticks and tags this script reads.
 
-Only names, counts, statuses, dates and each dimension's `Use:` line are
+Only names, counts, statuses, dates, a validated true/false per row and each
+dimension's `Use:` line are
 written. Nothing else from the notes leaves this script; the output is
 published on a public page.
 
@@ -83,6 +86,7 @@ STATUS_TAGS = {
     "mart-ready":   "cube_work",
     "mart-missing": "data_work",
 }
+ROW_TAGS = {"measure", "dimension"}
 USE_RE = re.compile(r"^\s*Use:\s*(.+)$", re.M)
 USED_BY_RE = re.compile(r"^\s*Used by:\s*(.*)$", re.M)  # Asana task links; each carries its gid
 TABLE_RE = re.compile(r"^(dim|fct|bridge)_[a-z0-9_]+$")
@@ -122,7 +126,8 @@ def _get(pat, path, **params):
 
 
 def fetch_project(pat):
-    """Top-level tasks with their section name and direct subtasks."""
+    """Top-level tasks with their section name and subtasks: every level below a
+    dashboard task, one level below a table task."""
     tasks = []
     sections = _get(pat, f"/projects/{PROJECT_GID}/sections", opt_fields="name")
     for sec in sections:
@@ -130,17 +135,44 @@ def fetch_project(pat):
             t["section"] = sec["name"]
             t["subtasks"] = (_get(pat, f"/tasks/{t['gid']}/subtasks", opt_fields=TASK_FIELDS)
                              if t.get("num_subtasks") else [])
-            # a table task nested under another task holds measure and dimension rows too,
-            # and so does every PR task or holder under a dashboard task
+            # a table task nested under another task holds measure and dimension rows too;
+            # a dashboard's work items nest to any depth, so its whole tree is read
             is_dashboard = "dashboard" in _tags(t)
             for sub in t["subtasks"]:
-                if (_is_table(sub) or is_dashboard) and sub.get("num_subtasks"):
+                if is_dashboard:
+                    _fill_dashboard_subtasks(pat, sub)
+                elif _is_table(sub) and sub.get("num_subtasks"):
                     sub["subtasks"] = _get(pat, f"/tasks/{sub['gid']}/subtasks",
                                            opt_fields=TASK_FIELDS)
             tasks.append(t)
     print(f"  {len(sections)} sections, {len(tasks)} tasks, "
           f"{sum(len(t['subtasks']) for t in tasks)} subtasks.")
     return tasks
+
+
+def _fill_dashboard_subtasks(pat, task):
+    """Attach `subtasks` below a dashboard's child, recursively. A row (`measure` or
+    `dimension`) is a leaf, and a table task keeps one level of rows, so neither
+    is read deeper."""
+    if _tags(task) & ROW_TAGS or not task.get("num_subtasks"):
+        return
+    task["subtasks"] = _get(pat, f"/tasks/{task['gid']}/subtasks", opt_fields=TASK_FIELDS)
+    if _is_table(task):
+        return
+    for sub in task["subtasks"]:
+        _fill_dashboard_subtasks(pat, sub)
+
+
+def _rows_below(task):
+    """Row tasks at any depth below `task`, skipping table tasks and never entering
+    a row."""
+    for sub in task.get("subtasks", []):
+        if _is_table(sub):
+            continue
+        if _tags(sub) & ROW_TAGS:
+            yield sub
+        else:
+            yield from _rows_below(sub)
 
 
 def _is_table(task):
@@ -165,21 +197,17 @@ def linked_rows(tasks):
         for gid in set(re.findall(r"\b(\d{16})\b", used_by.group(1))) if used_by else ():
             if gid != parent_gid:
                 out.setdefault(gid, {"measures": [], "dimensions": []})[kind].append(row)
-    # rows under a dashboard's PR tasks and holders: they count for that dashboard and for
-    # every dashboard their `Used by:` links, once each; only a `measure` or `dimension` tag
-    # makes a task a row there
+    # rows below a dashboard's direct children, at any depth: they count for that dashboard
+    # and for every dashboard their `Used by:` links, once each; only a `measure` or
+    # `dimension` tag makes a task a row there
     for t in tasks:
         if "dashboard" not in _tags(t):
             continue
         for sub in t["subtasks"]:
-            if _is_table(sub):
+            if _is_table(sub) or _tags(sub) & ROW_TAGS:
                 continue
-            for row in sub.get("subtasks", []):
-                tags = _tags(row)
-                kind = ("measures" if "measure" in tags
-                        else "dimensions" if "dimension" in tags else None)
-                if not kind:
-                    continue
+            for row in _rows_below(sub):
+                kind = "measures" if "measure" in _tags(row) else "dimensions"
                 used_by = USED_BY_RE.search(row.get("notes") or "")
                 targets = {t["gid"]}
                 if used_by:
@@ -212,6 +240,7 @@ def row_status(sub):
 def _measure(sub):
     return {"name":   sub["name"].strip()[:200],
             "status": row_status(sub),
+            "validated": "validated" in _tags(sub),
             "due":    sub.get("due_on") or ""}
 
 
@@ -222,7 +251,8 @@ def build_dashboard(task, linked, warnings):
         use = USE_RE.search(d.get("notes") or "")
         dimensions.append({"name":   d["name"].strip()[:120],
                            "use":    use.group(1).strip()[:120] if use else "",
-                           "status": row_status(d)})
+                           "status": row_status(d),
+                           "validated": "validated" in _tags(d)})
     # A dashboard also holds its work items (PR plans, issue copies, decisions);
     # only its `measure`-tagged subtasks are rows.
     for sub in task["subtasks"]:
