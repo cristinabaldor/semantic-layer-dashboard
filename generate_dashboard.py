@@ -27,8 +27,10 @@ What it reads
                     Done = live in Cube; open rows carry at most one of STATUS_TAGS.
     dimensions      dimension rows: other subtasks of table tasks whose notes'
                     `Used by:` line links the dashboard task, read like measure
-                    rows, and subtasks tagged `dimension` at any depth below a
-                    dashboard task (outside table tasks); how each is used is its notes' `Use:` line.
+                    rows, and subtasks tagged `dimension` directly under a dashboard
+                    task or at any depth below it (outside table tasks); like a
+                    measure row, each also counts for the dashboards its `Used by:`
+                    links. How each is used is its notes' `Use:` line.
   Milestones        top-level tasks named `M0`, `M1.1` … `M5.5`, plus each
                     domain's verified and launched tasks (phase 1, no code).
 teamster's scripts/asana_sync.py sets the ticks and tags this script reads.
@@ -183,13 +185,13 @@ def _is_table(task):
 def linked_rows(tasks):
     """Dashboard gid → {"measures": [...], "dimensions": [...]}: rows whose `Used by:`
     links it. Table-task subtasks are measure rows when tagged `measure`, else
-    dimension rows. A measure directly under a dashboard links the other dashboards
-    its `Used by:` names; its own dashboard already counts it."""
+    dimension rows. A row (`measure` or `dimension`) directly under a dashboard links
+    the other dashboards its `Used by:` names; build_dashboard counts it for its own."""
     tables = [t for t in tasks if _is_table(t)]
     tables += [s for t in tasks for s in t["subtasks"] if _is_table(s)]
     sources = [(None, row) for table in tables for row in table.get("subtasks", [])]
     sources += [(t["gid"], row) for t in tasks if "dashboard" in _tags(t)
-                for row in t["subtasks"] if "measure" in _tags(row)]
+                for row in t["subtasks"] if _tags(row) & ROW_TAGS]
     out = {}
     for parent_gid, row in sources:
         used_by = USED_BY_RE.search(row.get("notes") or "")
@@ -244,23 +246,28 @@ def _measure(sub):
             "due":    sub.get("due_on") or ""}
 
 
+def _dimension(sub):
+    use = USE_RE.search(sub.get("notes") or "")
+    return {"name":   sub["name"].strip()[:120],
+            "use":    use.group(1).strip()[:120] if use else "",
+            "status": row_status(sub),
+            "validated": "validated" in _tags(sub)}
+
+
 def build_dashboard(task, linked, warnings):
     measures = [_measure(m) for m in linked["measures"]]
-    dimensions = []
-    for d in linked["dimensions"]:
-        use = USE_RE.search(d.get("notes") or "")
-        dimensions.append({"name":   d["name"].strip()[:120],
-                           "use":    use.group(1).strip()[:120] if use else "",
-                           "status": row_status(d),
-                           "validated": "validated" in _tags(d)})
+    dimensions = [_dimension(d) for d in linked["dimensions"]]
     # A dashboard also holds its work items (PR plans, issue copies, decisions);
-    # only its `measure`-tagged subtasks are rows.
+    # only its `measure`- and `dimension`-tagged subtasks are rows.
     for sub in task["subtasks"]:
         if "measure" in _tags(sub):
             measures.append(_measure(sub))
+        elif "dimension" in _tags(sub):
+            dimensions.append(_dimension(sub))
 
     if not dimensions:
-        warnings.append(f"'{task['name'].strip()}': no dimension row's `Used by:` names it")
+        warnings.append(f"'{task['name'].strip()}': no dimension row is under it or names it "
+                        "in `Used by:`")
 
     return {
         "gid":        task["gid"],
