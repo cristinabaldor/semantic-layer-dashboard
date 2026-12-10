@@ -103,3 +103,26 @@ def test_rows_carry_validated_from_their_tag():
     out = gd.build_dashboard(dash, {"measures": [m_yes, m_no], "dimensions": [d_yes, d_no]}, [])
     assert [m["validated"] for m in out["measures"][:2]] == [True, False]
     assert [d["validated"] for d in out["dimensions"]] == [True, False]
+
+
+def test_dimension_row_directly_under_a_dashboard_counts():
+    direct = task("d1", "Grade level", ["dimension"], notes="Use: filter")
+    untagged = task("w1", "DDI Suite Dashboard Fixes")
+    dash = task(D, "DDI Suite", ["dashboard"], subtasks=[direct, untagged])
+    warnings = []
+    out = gd.build_dashboard(dash, gd.linked_rows([dash]).get(D, {"measures": [], "dimensions": []}), warnings)
+    assert [(d["name"], d["use"]) for d in out["dimensions"]] == [("Grade level", "filter")]
+    assert out["measures"] == []
+    assert warnings == []
+
+
+def test_direct_dimension_row_links_other_dashboards_once():
+    row = task("d1", "Grade level", ["dimension"], notes=f"Used by: {link(D)}, {link(E)}")
+    dash = task(D, "DDI Suite", ["dashboard"], subtasks=[row])
+    other = task(E, "APM Dashboard", ["dashboard"])
+    linked = gd.linked_rows([dash, other])
+    assert linked[E]["dimensions"] == [row]
+    assert D not in linked
+    empty = {"measures": [], "dimensions": []}
+    assert len(gd.build_dashboard(dash, linked.get(D, empty), [])["dimensions"]) == 1
+    assert len(gd.build_dashboard(other, linked[E], [])["dimensions"]) == 1
